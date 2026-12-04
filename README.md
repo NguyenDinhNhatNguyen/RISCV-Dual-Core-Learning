@@ -1,288 +1,110 @@
-# RISC-V Dual-Core SoC with Hardware Synchronization
+# Learning and Designing a Multi-core RISC-V System
 
-![Version](https://img.shields.io/badge/Version-2.0_(Post--Defense)-success.svg)
-![Architecture](https://img.shields.io/badge/Architecture-RISC--V%20RV32I%20(Dual--Core)-blue.svg)
-![FPGA](https://img.shields.io/badge/Target-Cyclone_IV_E_(EP4CE40F23C6)-orange.svg)
-![Verilog](https://img.shields.io/badge/Language-Verilog%20HDL-green.svg)
-![C++](https://img.shields.io/badge/Firmware-C%2B%2B%20(Bare--metal)-orange.svg)
-![Status](https://img.shields.io/badge/Status-Verified-brightgreen.svg)
+*Tìm hiểu và thiết kế hệ thống xử lý đa lõi RISC-V*
 
-> **Post-Defense Update (v2.0):** This repository has been updated following a successful project defense. It now features a **True Crossbar Switch-Matrix interconnect**, optimized physical synthesis metrics verified via Intel Quartus Prime, and detailed performance analysis (CPI/Execution Time).
+Đồ án 1 (CE410.Q21), Faculty of Computer Engineering, University of Information Technology (UIT), VNU-HCM. Advisor: M.Sc. Ta Tri Duc. Nguyen Dinh Nhat Nguyen (23521043) and Le Hung Phat (23521139), June 2026.
 
-## 📌 Project Overview
-This project implements a **Dual-Core RISC-V (RV32I) System-on-Chip (SoC)** from scratch using Verilog HDL. It explores Hardware-Software Co-design techniques to solve multiprocessor challenges, specifically bus contention and memory race conditions. 
+This was our first project on multi-core hardware. We built it to learn how two processor cores share memory and how they agree on who may touch shared data. The system is small, simple and has known mistakes (listed below). It is a study project, not a reusable SoC.
 
-The system features a **2x3 True Crossbar Interconnect** with Round-Robin arbitration and an **Inter-Core Controller (ICC)** that provides an Atomic Hardware Mutex. The firmware is written in C++ (Bare-metal), utilizing a Spinlock mechanism to ensure safe synchronized access to shared memory.
+![System block diagram](image/H2.png)
 
-![System Architecture](image/H2.png)
+## What we built
 
-## ✨ Key Features
-* **Dual RV32I Cores:** Two independent single-cycle RISC-V processors with dedicated Instruction Memories (ROM) to prevent fetch-cycle bottlenecks.
-* **Core Logic Optimization:** Fixed and optimized base-code decoding logic to fully support `JALR`, `BNE`, and `LUI` instructions for C++ compiler compatibility.
-* **2x3 Crossbar Interconnect:** High-performance matrix allowing parallel memory access (2 Masters to 3 Slaves) without blocking (Non-blocking mode).
-* **Round-Robin Arbitration:** Fair bus allocation that forces a temporary `Stall` on conflicting cores during address contention, preventing system deadlocks.
-* **Hardware Mutex (Atomic Test-and-Set):** A single-cycle hardware lock mechanism located at `0x0C00_0000` to protect Critical Sections.
-* **Firmware Spinlock:** C++ implementation of `while(ICC_MUTEX == 1)` for software-level synchronization.
+- Two single-cycle RISC-V cores. The core started from [govardhnn/RISCV_Single_Cycle_Processor](https://github.com/govardhnn/RISCV_Single_Cycle_Processor); we changed the decoders so that `jalr`, `bne` and `lui` work with GCC output, added a stall input and a simple interrupt.
+- A separate instruction ROM for each core, so instruction fetch never waits for the other core.
+- A 2x3 crossbar (`crossbar_2x3.v`) between the two cores and three slaves. Each slave has its own round-robin arbiter. When both cores ask for the same slave in the same cycle, one gets it and the other stalls; requests to different slaves go through in parallel.
+- An Inter-Core Controller (`InterCore_Ctrl.v`) with a hardware mutex (test-and-set on read) and two mailbox registers that raise an interrupt on the other core.
+- Bare-metal C++ firmware that takes the mutex, increments a shared counter in RAM, then releases the mutex.
 
-## 🏗️ System Architecture & Memory Map
+### Supported instructions
 
-### Address Decoding (Slaves)
-| Peripheral / Memory | Base Address | Size | Description |
-| :--- | :--- | :--- | :--- |
-| **Instruction Memory 0** | `0x0000_0000` | 4 KB | Core 0 ROM (Independent) |
-| **Instruction Memory 1** | `0x0000_0000` | 4 KB | Core 1 ROM (Independent) |
-| **Shared RAM Bank 0** | `0x0000_0200` | 4 KB | Shared Data Memory |
-| **Shared RAM Bank 1** | `0x0000_1000` | 4 KB | Shared Data Memory |
-| **ICC / Mutex** | `0x0C00_0000` | 32-bit | Hardware Sync Controller |
+The cores run a subset of RV32I: `lui`, `auipc`, `jal`, `jalr`, `beq`, `bne`, `lw`, `sw`, the register and immediate ALU instructions (add, sub, and, or, xor, slt, sltu, sll, srl, sra) and `mret`. There are no byte or halfword loads and stores, no `blt`/`bge`, and no CSR instructions or `ecall`.
 
-*Note: The Stack Pointer (SP) is isolated for each core (`0x1F0` for Core 0 and `0x3F0` for Core 1) to prevent firmware memory overlap.*
+### Memory map
 
-## 📊 Physical Synthesis Results (Intel Quartus Prime)
-The design was synthesized and routed on an **Altera Cyclone IV E (EP4CE40F23C6)**. A diagnostic probe (`dummy_out`) was implemented to preserve core logic during synthesis.
+The crossbar decodes address bits [31:16].
 
-| Metric | Result | Utilization |
-| :--- | :--- | :--- |
-| **Total Logic Elements (LEs)** | **29,746 / 39,600** | **75%** |
-| **Maximum Frequency ($F_{max}$ @ 85°C)** | **32.32 MHz** | - |
-| **Total Pins Used** | 34 / 329 | 10% |
+| Slave | Address | Contents |
+|-------|---------|----------|
+| 0 | `0x0000_xxxx` | RAM bank 0, 256 x 32-bit words (1 KB) |
+| 1 | `0x1000_xxxx` | RAM bank 1, 256 x 32-bit words (1 KB) |
+| 2 | `0x0C00_0000` | ICC: mutex |
+|   | `0x0C00_0004` | ICC: mailbox core 0 to core 1 (write raises `irq_core1`, read clears it) |
+|   | `0x0C00_0008` | ICC: mailbox core 1 to core 0 |
 
-## 📈 Performance Analysis
-* **Cycles Per Instruction (CPI):** With the Crossbar matrix resolving contention efficiently, the observed $CPI_{avg}$ is **~1.005**, maintaining near-ideal performance.
-* **Execution Time ($T_{exec}$):** At $F_{max} = 32.32$ MHz ($T_{clk} \approx 30.94$ ns), a synchronization sequence of 5,000 parallel instructions executes in approximately **155.47 $\mu s$**.
+Instructions come from each core's own ROM (256 words), so code address 0 and data address 0 are different memories. An interrupt makes the core jump to `0x100`; `mret` returns.
 
-## ⚙️ Prerequisites
+## Results
 
-To simulate the hardware and compile the firmware, you will need the following tools:
-1. **ModelSim:** For RTL simulation and waveform viewing.
-2. **[RISC-V GNU Compiler Toolchain](https://github.com/riscv-collab/riscv-gnu-toolchain):** Required to compile the C++ firmware into RISC-V machine code (`riscv-none-elf-gcc`).
+Synthesized with Quartus II 13.0 SP1 for a Cyclone IV E (EP4CE40F23C6):
 
-## 🚀 Getting Started
+| | |
+|---|---|
+| Logic elements | 29,746 / 39,600 (75%) |
+| Registers | 18,572 |
+| Fmax, slow 1200 mV 85 C model | 32.32 MHz |
+| Pins | 34 / 329 |
 
-### 1. Clone the Repository
-```bash
-git clone [https://github.com/nguyendinhnhatnguyen/riscv-multicore-project.git](https://github.com/nguyendinhnhatnguyen/riscv-multicore-project.git)
-cd riscv-multicore-project
+![Flow summary](image/Flow%20Summary.png)
+
+The memories read asynchronously, so Quartus builds them from flip-flops instead of block RAM (0 memory bits used). That is where most of the 18,572 registers come from. `dummy_out` is an output that ORs the two cores' data addresses, so synthesis does not remove the cores.
+
+From the stall counter in the testbench we estimated an average CPI of about 1.005 for the mutex test. At 32.32 MHz that gives about 155 µs for 5,000 instructions. Both numbers are calculations from simulation and the timing report, not measurements on a board.
+
+## Known limitations
+
+These are things we either did not finish or got wrong:
+
+1. Both cores run the same program: `software/asm/core0.txt` and `core1.txt` hold the same code. `startup.S` sets the stack pointer to `0x1F0` on both cores, so their stacks overlap in RAM bank 0.
+2. `Data_Memory` indexes its 256-word array with `A[31:2]` and receives the full address from the crossbar. That works for bank 0, but bank 1 addresses (`0x1000_xxxx`) fall outside the array in simulation. The firmware never uses bank 1.
+3. `Data_Memory` still sets a few words at power-up (for example `0xFACEFACE` at address 0), left over from early tests.
+4. `DualCore_Top.v` loads the ROM files from absolute paths (`D:/RISCV-Multicore-Project/...`), and `build.bat` points to a toolchain folder on our machine. Both need editing on another computer.
+5. The interrupt handler only saves `ra`, so it is only safe for the short test handler in `main.cpp`.
+6. The testbench does not check results. It counts stall cycles and measures run time, and we checked correctness by reading waveforms.
+7. `software/inc/crossbar.h` is empty.
+
+## Repository layout
+
 ```
-### 2. Build the Firmware (C++ to Machine Code)
-Navigate to the `software` directory and use the provided batch script to compile the C++ source files into hex strings for the ROM.
-```Bash
-cd software
-# Ensure riscv-none-elf-gcc is in your system PATH
-build.bat
-```
-This will generate `core0.txt` in the software/asm/ folder and then copy its content into `core1.txt` in the same folder, which are automatically loaded by the Verilog testbench.
-
-### 3. Run RTL Simulation
-Open ModelSim.
-
-Change the directory to the project root.
-
-Compile all Verilog files in `rtl/` and `sim/`.
-
-Start the simulation with the testbench:
-
-```Tcl
-vsim work.DualCore_Top_tb
+rtl/core/          RISC-V single-cycle core
+rtl/interconnect/  crossbar_2x3.v
+rtl/ip/            InterCore_Ctrl.v (mutex, mailboxes)
+rtl/memory/        instruction ROM and data RAM
+rtl/DualCore_Top.v top level
+sim/               DualCore_Top_tb.v
+software/          firmware (main.cpp, startup.S, icc.h), linker script, build.bat
+quartus/           Quartus project and timing.sdc
+archive/           earlier designs: shared bus with a fixed-priority arbiter, 2x2 crossbar, assembly tests
+doc/               reports and slides for each project milestone (Vietnamese)
+image/             diagrams, waveforms and Quartus screenshots
 ```
 
-Add the necessary waveforms (or load the provided `modelsim/wave.do` script) and run the simulation:
+`archive/` keeps the first two attempts. The shared bus let only one core use memory at a time, and the fixed-priority arbiter could starve core 1. Those two problems are why we moved to the crossbar with round-robin arbitration.
 
-```Tcl
-run 5000ns
-```
-### 4. Synthesis
-Open the project in Quartus Prime 13.0 SP1, target family device Cyclone IV E, and click Start Compilation. The timing.sdc file is included to ensure correct $F_{max}$ analysis.
+## Running it
 
-## 📂 Directory Structure
-```Plaintext
-📦 RISCV-Multicore-Project
- ┣ 📂 archive/            # Deprecated RTL and Assembly files
- ┣ 📂 doc/                # Project reports and presentation slides
- ┣ 📂 image/              # Diagrams and waveform screenshots for documentation
- ┣ 📂 quartus/            # Quartus Prime project & synthesis reports (.rpt)
- ┣ 📂 rtl/                # Verilog source files
- ┃ ┣ 📂 core/             # RISC-V Single-Cycle Core
- ┃ ┣ 📂 interconnect/     # Crossbar 2x3 Matrix
- ┃ ┣ 📂 ip/               # Inter-Core Controller (ICC / Mutex)
- ┃ ┗ 📂 memory/           # Instruction ROM & Data RAM
- ┣ 📂 sim/                # Testbenches (DualCore_Top_tb.v)
- ┣ 📂 software/           # C++ Firmware and Compiler Scripts
- ┃ ┣ 📂 asm/              # Generated machine code (.txt)
- ┃ ┣ 📂 inc/              # C++ Headers (icc.h)
- ┃ ┣ 📂 linker/           # Memory map layout (.ld)
- ┃ ┣ 📂 src/              # C++ source code (main.cpp, startup.S)
- ┃ ┗ 📜 build.bat         # Compilation script
- ┗ 📜 README.md           # Project documentation
-```
-## 🙏 Acknowledgments & References
-This project builds upon foundational open-source IP cores and standard toolchains. We would like to express our gratitude to:
+You need ModelSim (or another Verilog simulator) and the [xPack RISC-V GCC toolchain](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases) (`riscv-none-elf-gcc`).
 
-* **Base Core IP**: The original Single-Cycle RISC-V processor architecture was referenced from [Govardhan-R / RISCV-Single-Cycle-Processor](https://github.com/govardhnn/RISCV_Single_Cycle_Processor.git). (Heavy modifications were applied to Datapath, ALU, and Decoders for Multi-core & C++ support).
+1. Build the firmware. Edit `TOOLCHAIN_PATH` in `software/build.bat`, then run it. It compiles `main.cpp` and `startup.S` with `-march=rv32i_zicsr` and writes `core0.txt` next to the script. Copy it to `software/asm/core0.txt` and `software/asm/core1.txt`.
+2. Fix the two ROM paths in `rtl/DualCore_Top.v` to point to your copy of `software/asm/`.
+3. Compile everything in `rtl/` and `sim/`, then run:
 
-* **Compiler**: [RISC-V GNU Compiler Toolchain](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/).
+   ```tcl
+   vsim work.DualCore_Top_tb
+   run -all
+   ```
 
-* **Textbook**: David Money Harris & Sarah L. Harris. Digital Design and Computer Architecture: RISC-V Edition.
+   The testbench releases reset (active low) after 30 ns, runs 5,000 ns and prints the stall counts of both cores.
+4. For synthesis, open `quartus/RISCV-Multicore-Project.qpf` in Quartus II 13.0 SP1 and compile. `timing.sdc` defines a 50 MHz clock.
 
-* **ISA Specification**: The RISC-V Instruction Set Manual (Volume I: Unprivileged ISA).
+## Who did what
 
-# 👥 Contributors
+Nguyen worked on the system and hardware side: the core wrapper and stall path (`RISCV_Core.v`, `Core_Datapath.v`, `PC.v`), the crossbar and round-robin arbiter, the top level and memory map, the ROM, the build script, `startup.S` and the linker script, and later the Quartus synthesis, timing constraints and performance estimates. He also analysed the fixed-priority 2x2 crossbar in `archive/`.
 
-This project was developed through close collaboration between two team members, with responsibilities clearly divided across hardware architecture, embedded software, system integration, and post-development optimization.
+Phat worked on verification and firmware: checking the modules taken from the base core (`ALU.v`, `Control_Unit.v`, `Main_Decoder.v`, `Register_File.v`), the Inter-Core Controller with its mutex and mailboxes, the shared RAM, the testbench (including the stall counter and timing), `main.cpp` and `icc.h`. He also evaluated the shared-bus design and kept the early assembly tests in `archive/`.
 
-## Nguyen
-**Role**: SoC / Hardware Architect, RTL Designer, FPGA Implementation Engineer & Low-Level Firmware Engineer
+## References
 
-## Phat
-**Role**: IP Design Engineer, Design Verification (DV) Engineer & Embedded Software Developer
-
----
-
-## 1. RTL Base Core Subsystem
-
-### Nguyen
-
-* Encapsulated the processor core structure (`RISCV_Core.v`)
-* Designed the processor control wrapper
-* Integrated the external hardware stall mechanism into:
-
-  * `Core_Datapath.v`
-  * `PC.v`
-
-### Phat
-
-Responsible for the verification and standardization of the fundamental processor modules inherited from the open-source single-cycle implementation:
-
-* `ALU.v`
-* `Control_Unit.v`
-* `Main_Decoder.v`
-* `Register_File.v`
-
----
-
-## 2. Interconnect & IP Subsystem
-
-### Nguyen
-
-* Designed the distributed 2×3 Crossbar architecture (`crossbar_2x3.v`)
-* Implemented the hardware **Round-Robin arbitration algorithm** for fair resource allocation
-
-### Phat
-
-Designed the **Inter-Core Controller (`InterCore_Ctrl.v`)**, including:
-
-* Hardware Mutex based on the Atomic Test-and-Set algorithm
-* Mailbox interrupt system for inter-core communication
-
----
-
-## 3. System Integration, Memory & Simulation
-
-### Nguyen
-
-* Designed the top-level SoC architecture (`DualCore_Top.v`)
-* Defined the physical memory address map
-* Parameterized the instruction ROM subsystem (`Instruction_Memory.v`)
-
-### Phat
-
-* Designed the shared RAM architecture (`Data_Memory.v`)
-* Developed system-level verification scenarios
-* Implemented the simulation environment and testbench (`DualCore_Top_tb.v`)
-
----
-
-## 4. Low-Level Embedded Software & Toolchain
-
-### Nguyen
-
-* Configured the automated firmware build system (`build.bat`)
-* Developed the assembly startup runtime (`startup.S`)
-* Designed the linker configuration (`memory.ld`)
-
-### Phat
-
-* Developed the embedded firmware application (`main.cpp`)
-* Implemented the hardware mutex spinlock synchronization logic
-* Created peripheral register mapping headers:
-
-  * `icc.h`
-  * `crossbar.h`
-
----
-
-## 5. Historical Archive & Optimization Analysis
-
-### Nguyen
-
-Analyzed the limitations of the legacy fixed-priority arbitration architecture using:
-
-* `archive/rtl/crossbar_2x2.v`
-
-The analysis focused on identifying bottlenecks and starvation risks, motivating the adoption of the Round-Robin arbitration mechanism.
-
-### Phat
-
-Evaluated the bandwidth limitations of the legacy shared-bus architecture:
-
-* `archive/rtl/Bus_Arbiter.v`
-
-Additionally responsible for maintaining the early assembly-based regression test cases stored in:
-
-* `archive/asm/`
-
----
-
-## 6. Post-Defense Optimization & Physical Verification (Version 2.0)
-
-This phase represents the post-defense optimization stage, focusing on quantitative performance evaluation, FPGA implementation, architectural refinement, and automated verification.
-
-### Nguyen
-
-#### RTL Refactoring & Architectural Enhancement
-
-* Refactored and optimized multiple RTL modules to improve maintainability, readability, and hardware reliability.
-* Redesigned the **`crossbar_2x3.v`** and other modules interconnect to fully support concurrent dual-core execution, enabling true multicore operation with independent master transactions.
-* Refined the Round-Robin arbitration logic to improve fairness and eliminate edge cases observed during high-contention scenarios.
-* Updated the system interconnect to ensure seamless coordination between the Crossbar, Memory Banks, and Inter-Core Controller.
-
-#### Physical Synthesis Engineering
-
-* Implemented the complete FPGA synthesis flow using **Intel Quartus Prime** (Analysis, Synthesis, Fitter, and Timing Analysis).
-* Developed timing constraints (`timing.sdc`) and applied the **dummy_out** technique to preserve critical logic during optimization.
-* Performed synthesis-driven RTL refinements to improve hardware implementation quality.
-
-#### Performance Profiling & Modeling
-
-* Developed analytical performance models for:
-
-  * Cycles Per Instruction (CPI)
-  * Execution Time ($T_{exec}$)
-* Evaluated the implemented design on FPGA and established measured performance metrics, including:
-
-  * Maximum operating frequency: **32.32 MHz**
-  * Logic utilization: **approximately 75% of FPGA Logic Elements (LEs)**
-
-#### Functional Validation
-
-* Executed extensive verification scenarios under heavy Crossbar contention.
-* Validated:
-
-  * Hardware Mutex correctness
-  * Round-Robin arbitration fairness
-  * Parallel memory access behavior
-  * Overall multicore synchronization reliability
-
-### Phat
-
-#### Testbench Modernization
-
-* Completely redesigned the system testbench (`DualCore_Top_tb.v`).
-* Added automated performance-monitoring utilities, including:
-
-  * Stall-cycle counting
-  * Execution-time measurement using `$realtime`
-* Improved the repeatability, transparency, and objectivity of performance evaluation.
-
-
-
-
+- David Money Harris and Sarah L. Harris, *Digital Design and Computer Architecture: RISC-V Edition*.
+- *The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA*.
+- Base core: [govardhnn/RISCV_Single_Cycle_Processor](https://github.com/govardhnn/RISCV_Single_Cycle_Processor).
