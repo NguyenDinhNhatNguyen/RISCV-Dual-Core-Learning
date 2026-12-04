@@ -2,7 +2,7 @@
 
 *Tìm hiểu và thiết kế hệ thống xử lý đa lõi RISC-V*
 
-Đồ án 1 (CE410.Q21), Faculty of Computer Engineering, University of Information Technology (UIT), VNU-HCM. Advisor: M.Sc. Ta Tri Duc. Nguyen Dinh Nhat Nguyen (23521043) and Le Hung Phat (23521139), June 2026.
+Project 1 / Đồ án 1 (CE201), Faculty of Computer Engineering, University of Information Technology (UIT), VNU-HCM. Advisor: M.Sc. Ta Tri Duc. Nguyen Dinh Nhat Nguyen (23521043) and Le Hung Phat (23521139), June 2026.
 
 This was our first project on multi-core hardware. We built it to learn how two processor cores share memory and how they agree on who may touch shared data. The system is small, simple and has known mistakes (listed below). It is a study project, not a reusable SoC.
 
